@@ -3,7 +3,13 @@
 
     // ---------- Persistencia de grupos desplegables del sidebar ----------
     document.querySelectorAll("details[data-nav-group]").forEach(function (det) {
-        var key = "mc_nav_" + det.getAttribute("data-nav-group");
+        var group = det.getAttribute("data-nav-group");
+        // "Herramientas" siempre arranca minimizada para mantener visible el pie de barra (Tema + Apoyar Helicon)
+        if (group === "tools") {
+            det.removeAttribute("open");
+            return;
+        }
+        var key = "mc_nav_" + group;
         try {
             var v = localStorage.getItem(key);
             if (v === "0") det.removeAttribute("open");

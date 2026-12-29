@@ -1783,6 +1783,13 @@ a.hsum:hover { border-color: var(--border-2); text-decoration: none; transform: 
     flex-direction: column;
     gap: 14px;
     z-index: 20;
+    overflow: hidden;
+}
+.mc-sidebar nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
 }
 .mc-brand {
     display: flex;
@@ -1861,6 +1868,7 @@ a.hsum:hover { border-color: var(--border-2); text-decoration: none; transform: 
 }
 .mc-sidebar-foot {
     margin-top: auto;
+    flex-shrink: 0;
     border-top: 1px solid var(--border);
     padding-top: 12px;
     display: flex;
