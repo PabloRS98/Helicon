@@ -150,6 +150,7 @@ mod tests {
             minimize_to_tray: true,
             autostart: false,
             game_tracker_enabled: false,
+            auto_check_updates: true,
         };
 
         let target = start_from_bootstrap(&bs).await.expect("launch local");
@@ -178,6 +179,7 @@ mod tests {
             minimize_to_tray: true,
             autostart: false,
             game_tracker_enabled: false,
+            auto_check_updates: true,
         };
 
         let target = start_from_bootstrap(&bs).await.expect("launch remote");

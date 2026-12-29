@@ -14,6 +14,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = updater::parse_wait_pid_arg(&args) {
+        updater::wait_for_pid_exit(pid);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        updater::cleanup_old_executable(&exe);
+    }
     let bootstrap = BootstrapConfig::load();
 
     if args.iter().any(|a| a == "--print-config") {
@@ -69,6 +75,14 @@ fn main() {
                 .unwrap_or_else(|_| "info,mc_desktop=info,mc_server=info,mc_core=info".into()),
         )
         .init();
+
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = updater::parse_wait_pid_arg(&args) {
+        updater::wait_for_pid_exit(pid);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        updater::cleanup_old_executable(&exe);
+    }
 
     let bootstrap = BootstrapConfig::load();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -258,23 +272,25 @@ fn main() {
             }
             tray_builder.build(app)?;
 
-            // Comprobación silenciosa de actualizaciones en segundo plano.
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Ok(info) = updater::check_for_updates(APP_VERSION).await {
-                    if info.has_update {
-                        let _ = app_handle
-                            .notification()
-                            .builder()
-                            .title("Actualización disponible")
-                            .body(format!(
-                                "Helicon v{} está disponible (actual: v{}).",
-                                info.latest_version, info.current_version
-                            ))
-                            .show();
+            // Comprobación silenciosa de actualizaciones en segundo plano (si está activada).
+            if bootstrap.auto_check_updates {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(info) = updater::check_for_updates(APP_VERSION).await {
+                        if info.has_update {
+                            let _ = app_handle
+                                .notification()
+                                .builder()
+                                .title("Actualización disponible")
+                                .body(format!(
+                                    "Helicon v{} está disponible (actual: v{}).",
+                                    info.latest_version, info.current_version
+                                ))
+                                .show();
+                        }
                     }
-                }
-            });
+                });
+            }
 
             Ok(())
         })

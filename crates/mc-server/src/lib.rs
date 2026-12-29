@@ -29,6 +29,18 @@ pub struct CoverJobState {
     pub finished: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate(String),
+    Available(mc_core::updater::UpdateInfo),
+    Downloading(String),
+    Restarting(String),
+    Error(String),
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
@@ -41,6 +53,7 @@ pub struct AppState {
     pub jinja: Arc<Environment<'static>>,
     pub jobs: JobStatusRegistry,
     pub cover_job: Arc<RwLock<CoverJobState>>,
+    pub update_state: Arc<RwLock<UpdateStatus>>,
 }
 
 impl AppState {
@@ -95,6 +108,7 @@ pub fn build_state(mut config: AppSettings, bootstrap: BootstrapConfig) -> Resul
         jinja,
         jobs: JobStatusRegistry::default(),
         cover_job: Arc::new(RwLock::new(CoverJobState::default())),
+        update_state: Arc::new(RwLock::new(UpdateStatus::Idle)),
     })
 }
 

@@ -33,6 +33,8 @@ pub struct BootstrapConfig {
     pub autostart: bool,
     #[serde(default)]
     pub game_tracker_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_true() -> bool {
@@ -52,6 +54,7 @@ impl Default for BootstrapConfig {
             minimize_to_tray: true,
             autostart: false,
             game_tracker_enabled: false,
+            auto_check_updates: true,
         }
     }
 }

@@ -15,6 +15,7 @@ pub mod numeros;
 pub mod providers;
 pub mod repo;
 pub mod sync;
+pub mod updater;
 pub mod webhooks;
 
 pub use db::Database;

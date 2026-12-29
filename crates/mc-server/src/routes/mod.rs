@@ -143,6 +143,22 @@ pub fn router() -> Router<AppState> {
         )
         .route("/ajustes/bootstrap", post(accounts::ajustes_bootstrap))
         .route(
+            "/ajustes/actualizaciones/estado",
+            get(accounts::ajustes_actualizaciones_estado),
+        )
+        .route(
+            "/ajustes/actualizaciones/buscar",
+            post(accounts::ajustes_actualizaciones_buscar),
+        )
+        .route(
+            "/ajustes/actualizaciones/auto",
+            post(accounts::ajustes_actualizaciones_auto),
+        )
+        .route(
+            "/ajustes/actualizaciones/instalar",
+            post(accounts::ajustes_actualizaciones_instalar),
+        )
+        .route(
             "/ajustes/regenerar-token",
             post(accounts::ajustes_regen_token),
         )

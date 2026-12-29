@@ -192,11 +192,25 @@ pub async fn ajustes_get(
     });
 
     let mut ctx = base_context(Some(user), &all_users, "ajustes", "Ajustes");
+    let update_snap = state
+        .update_state
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     ctx.insert("providers".into(), json!(catalog));
     ctx.insert("key_status".into(), key_status);
     ctx.insert("bootstrap".into(), json!(bs));
     ctx.insert("tmdb_language".into(), json!(cfg.tmdb_language));
     ctx.insert("timezone".into(), json!(cfg.timezone));
+    ctx.insert("app_version".into(), json!(env!("CARGO_PKG_VERSION")));
+    ctx.insert(
+        "github_releases_url".into(),
+        json!(mc_core::updater::GITHUB_RELEASES_PAGE_URL),
+    );
+    ctx.insert(
+        "update_panel_html".into(),
+        json!(render_update_panel(&update_snap)),
+    );
     state.render("ajustes.html", serde_json::Value::Object(ctx))
 }
 
@@ -705,6 +719,185 @@ pub async fn ajustes_medios(
         Ok(())
     });
     Redirect::to("/ajustes").into_response()
+}
+
+fn escape_html_basic(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_update_panel(status: &crate::UpdateStatus) -> String {
+    let cur = env!("CARGO_PKG_VERSION");
+    let gh = mc_core::updater::GITHUB_RELEASES_PAGE_URL;
+    match status {
+        crate::UpdateStatus::Idle => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+                <span class="mc-muted">Versión actual: <strong>v{cur}</strong> · Sin comprobar todavía.</span>
+                <div class="mc-row" style="gap:8px;">
+                    <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar actualizaciones</button>
+                    <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
+                </div>
+            </div>"##
+        ),
+        crate::UpdateStatus::Checking => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
+                <span>Buscando actualizaciones en GitHub Releases…</span>
+                <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
+            </div>"##
+        ),
+        crate::UpdateStatus::UpToDate(ver) => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+                <span style="color:var(--positive);">✓ Helicon está actualizado (<strong>v{}</strong>).</span>
+                <div class="mc-row" style="gap:8px;">
+                    <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar actualizaciones</button>
+                    <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
+                </div>
+            </div>"##,
+            escape_html_basic(ver)
+        ),
+        crate::UpdateStatus::Available(info) => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+                <span>Nueva versión disponible: <strong>v{}</strong> (actual: v{}).</span>
+                <div class="mc-row" style="gap:8px;">
+                    <button type="button" class="mc-btn mc-btn-sm mc-btn-primary" hx-post="/ajustes/actualizaciones/instalar" hx-target="#mc-update-panel" hx-swap="outerHTML">Actualizar ahora</button>
+                    <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar de nuevo</button>
+                    <a href="{}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
+                </div>
+            </div>"##,
+            escape_html_basic(&info.latest_version),
+            escape_html_basic(&info.current_version),
+            escape_html_basic(&info.release_url)
+        ),
+        crate::UpdateStatus::Downloading(ver) => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
+                <span>Descargando y verificando SHA-256 de <strong>v{}</strong>…</span>
+                <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
+            </div>"##,
+            escape_html_basic(ver)
+        ),
+        crate::UpdateStatus::Restarting(ver) => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+                <span style="color:var(--positive);">✓ Actualizado a <strong>v{}</strong>. Reiniciando Helicon…</span>
+            </div>"##,
+            escape_html_basic(ver)
+        ),
+        crate::UpdateStatus::Error(err) => format!(
+            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+                <span style="color:var(--negative);">✕ {}</span>
+                <div class="mc-row" style="gap:8px;">
+                    <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Reintentar</button>
+                    <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
+                </div>
+            </div>"##,
+            escape_html_basic(err)
+        ),
+    }
+}
+
+pub async fn ajustes_actualizaciones_estado(State(state): State<AppState>) -> Response {
+    let snap = state
+        .update_state
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    axum::response::Html(render_update_panel(&snap)).into_response()
+}
+
+pub async fn ajustes_actualizaciones_buscar(
+    State(state): State<AppState>,
+    Extension(CurrentUser(user_opt)): Extension<CurrentUser>,
+) -> Response {
+    if let Err(resp) = require_user_or_redirect(&user_opt) {
+        return resp;
+    }
+    if let Ok(mut g) = state.update_state.write() {
+        *g = crate::UpdateStatus::Checking;
+    }
+    let st_arc = state.update_state.clone();
+    tokio::spawn(async move {
+        let next = match mc_core::updater::check_for_updates(env!("CARGO_PKG_VERSION")).await {
+            Ok(info) if info.has_update => crate::UpdateStatus::Available(info),
+            Ok(info) => crate::UpdateStatus::UpToDate(info.current_version),
+            Err(e) => crate::UpdateStatus::Error(e),
+        };
+        if let Ok(mut g) = st_arc.write() {
+            *g = next;
+        }
+    });
+    axum::response::Html(render_update_panel(&crate::UpdateStatus::Checking)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct AutoUpdateForm {
+    pub auto_check_updates: Option<String>,
+}
+
+pub async fn ajustes_actualizaciones_auto(
+    State(state): State<AppState>,
+    Extension(CurrentUser(user_opt)): Extension<CurrentUser>,
+    Form(form): Form<AutoUpdateForm>,
+) -> Response {
+    if let Err(resp) = require_user_or_redirect(&user_opt) {
+        return resp;
+    }
+    let enabled = matches!(
+        form.auto_check_updates.as_deref(),
+        Some("1") | Some("on") | Some("true")
+    );
+    let mut bs = state.bootstrap_snapshot();
+    bs.auto_check_updates = enabled;
+    let _ = bs.save_to(BootstrapConfig::default_path());
+    state.update_bootstrap(bs);
+    Redirect::to("/ajustes").into_response()
+}
+
+pub async fn ajustes_actualizaciones_instalar(
+    State(state): State<AppState>,
+    Extension(CurrentUser(user_opt)): Extension<CurrentUser>,
+) -> Response {
+    if let Err(resp) = require_user_or_redirect(&user_opt) {
+        return resp;
+    }
+    let info_opt = match state.update_state.read() {
+        Ok(g) => match &*g {
+            crate::UpdateStatus::Available(info) => Some(info.clone()),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    let Some(info) = info_opt else {
+        let err =
+            crate::UpdateStatus::Error("No hay una actualización lista para instalar.".into());
+        return axum::response::Html(render_update_panel(&err)).into_response();
+    };
+    let ver = info.latest_version.clone();
+    let ver_resp = ver.clone();
+    if let Ok(mut g) = state.update_state.write() {
+        *g = crate::UpdateStatus::Downloading(ver.clone());
+    }
+    let st_arc = state.update_state.clone();
+    tokio::spawn(async move {
+        match mc_core::updater::perform_self_update(&info).await {
+            Ok(()) => {
+                if let Ok(mut g) = st_arc.write() {
+                    *g = crate::UpdateStatus::Restarting(ver);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                std::process::exit(0);
+            }
+            Err(e) => {
+                if let Ok(mut g) = st_arc.write() {
+                    *g = crate::UpdateStatus::Error(e);
+                }
+            }
+        }
+    });
+    axum::response::Html(render_update_panel(&crate::UpdateStatus::Downloading(
+        ver_resp,
+    )))
+    .into_response()
 }
 
 pub async fn ajustes_eliminar_cuenta(

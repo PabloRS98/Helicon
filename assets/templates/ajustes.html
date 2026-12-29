@@ -179,6 +179,21 @@
 </details>
 
 <details class="mc-accordion">
+    <summary><span>Actualizaciones</span><span class="mc-acc-meta">v{{ app_version }}</span></summary>
+    <div class="mc-accordion-body">
+        {{ update_panel_html | safe }}
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+        <form method="post" action="/ajustes/actualizaciones/auto" class="mc-row mc-between">
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;cursor:pointer;">
+                <input type="checkbox" name="auto_check_updates" value="1" {% if bootstrap.auto_check_updates %}checked{% endif %}>
+                Comprobar actualizaciones al iniciar
+            </label>
+            <button type="submit" class="mc-btn mc-btn-sm">Guardar preferencia</button>
+        </form>
+    </div>
+</details>
+
+<details class="mc-accordion">
     <summary><span>Exportación y zona peligrosa</span></summary>
     <div class="mc-accordion-body">
         <div class="mc-row">
