@@ -8,6 +8,8 @@
 [![Docker image](https://img.shields.io/badge/image-ghcr.io-blue)](https://github.com/PabloRS98/Helicon/pkgs/container/helicon)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/PabloRS98/Helicon)](https://github.com/PabloRS98/Helicon/releases/latest)
+[![Website](https://img.shields.io/badge/web-pablors.net-111827)](https://pablors.net)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-pablors-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/pablors)
 
 > **Formerly known as Media Catalog (`Content-Media-Manager`).** Renamed to **Helicon** after **Mount Helicon** in Greek mythology — the home of the nine Muses where all the arts lived together — reflecting the goal of bringing books, movies, series, anime, manga, video games, and podcasts under one calm roof.
 
@@ -147,7 +149,7 @@ Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Support
 
-Helicon is free, local-first, and open source with zero paid servers or APIs. If you find it useful and want to support development:
+Helicon is free, local-first, and open source with zero paid servers or APIs. More projects at [pablors.net](https://pablors.net). If you find it useful and want to support development:
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-pablors-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/pablors)
 

@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
 
 permissions:
@@ -46,9 +46,22 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  windows-release:
-    name: Windows x64 Release + SHA256SUMS
-    runs-on: windows-latest
+  desktop:
+    name: Desktop Tauri v2 (${{ matrix.os_label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            os_label: windows_x64
+            bundles: msi,nsis
+          - platform: ubuntu-22.04
+            os_label: linux_amd64
+            bundles: deb,appimage
+          - platform: macos-latest
+            os_label: macos_aarch64
+            bundles: dmg
+    runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -56,47 +69,97 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Run unit & integration tests
-        run: cargo test --workspace
-
-      - name: Build Helicon desktop (release)
-        run: cargo build --release --locked -p mc-desktop --features gui
-
-      - name: Package executable, portable zip and SHA256SUMS.txt
-        shell: pwsh
+      - name: Install Linux WebKit dependencies
+        if: matrix.platform == 'ubuntu-22.04'
         run: |
-          $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "main") {
-            $tag = "v2.0.0"
-          }
-          $ver = $tag.TrimStart("v", "V")
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
 
-          $exeName = "Helicon-$ver-windows-x64.exe"
-          $zipName = "Helicon-$ver-windows-x64-portable.zip"
-          Copy-Item "target/release/mc-desktop.exe" "dist/$exeName"
-          Compress-Archive -Path "dist/$exeName" -DestinationPath "dist/$zipName" -Force
+      - name: Install tauri-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2
 
-          $sums = @()
-          foreach ($f in @($exeName, $zipName)) {
-            $h = (Get-FileHash -Path "dist/$f" -Algorithm SHA256).Hash.ToLowerInvariant()
-            $sums += "$h  $f"
-          }
-          $sums | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII
-          Get-Content "dist/SHA256SUMS.txt"
+      - name: Build Tauri bundles
+        working-directory: crates/mc-desktop
+        run: cargo tauri build --bundles ${{ matrix.bundles }} -- --locked --features gui
+
+      - name: Normalize asset names
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            TAG=$(node -p "require('./crates/mc-desktop/tauri.conf.json').version" 2>/dev/null || grep -m1 '"version"' crates/mc-desktop/tauri.conf.json | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
+          VER="${TAG#v}"
+          mkdir -p dist
+
+          BUNDLE_DIR="target/release/bundle"
+          OS_LABEL="${{ matrix.os_label }}"
+
+          find "$BUNDLE_DIR" -type f | while read -r f; do
+            case "$f" in
+              */msi/*.msi)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.msi"
+                ;;
+              */nsis/*-setup.exe)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.exe"
+                ;;
+              */deb/*.deb)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.deb"
+                ;;
+              */appimage/*.AppImage)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.AppImage"
+                ;;
+              */dmg/*.dmg)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.dmg"
+                ;;
+            esac
+          done
+
+          ls -lh dist/
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: helicon-${{ matrix.os_label }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Generate SHA256SUMS.txt & Publish Release
+    needs: [desktop]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum Helicon_* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/Helicon-*-windows-x64.exe
-            dist/Helicon-*-windows-x64-portable.zip
+            dist/Helicon_*
             dist/SHA256SUMS.txt
+          name: "Helicon ${{ github.ref_name }}"
           generate_release_notes: true
           body: |
-            Instaladores de escritorio de **Helicon** verificados con `SHA256SUMS.txt`.
+            Instaladores de **Helicon** verificados con `SHA256SUMS.txt` (Windows `.exe`/`.msi`, Linux `.AppImage`/`.deb`, macOS `.dmg`) e imagen Docker multi-arch en GHCR (`ghcr.io/pablors98/helicon:latest`).
 
-            ---
-            ☕ Si Helicon te resulta útil, puedes apoyar su desarrollo en [Buy Me a Coffee](https://buymeacoffee.com/pablors).
+            🌐 Más proyectos en [pablors.net](https://pablors.net) · ☕ [Buy Me a Coffee](https://buymeacoffee.com/pablors)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

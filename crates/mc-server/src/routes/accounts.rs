@@ -757,19 +757,31 @@ fn render_update_panel(status: &crate::UpdateStatus) -> String {
             </div>"##,
             escape_html_basic(ver)
         ),
-        crate::UpdateStatus::Available(info) => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+        crate::UpdateStatus::Available(info) => {
+            let blocked_reason = std::env::current_exe()
+                .ok()
+                .and_then(|p| mc_core::updater::self_update_blocked_reason(&p));
+            let update_btn = match blocked_reason {
+                Some(reason) => format!(
+                    r#"<button type="button" class="mc-btn mc-btn-sm" disabled title="{}">Gestionado externamente</button>"#,
+                    escape_html_basic(&reason)
+                ),
+                None => r##"<button type="button" class="mc-btn mc-btn-sm mc-btn-primary" hx-post="/ajustes/actualizaciones/instalar" hx-target="#mc-update-panel" hx-swap="outerHTML">Actualizar ahora</button>"##.to_string(),
+            };
+            format!(
+                r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
                 <span>Nueva versión disponible: <strong>v{}</strong> (actual: v{}).</span>
                 <div class="mc-row" style="gap:8px;">
-                    <button type="button" class="mc-btn mc-btn-sm mc-btn-primary" hx-post="/ajustes/actualizaciones/instalar" hx-target="#mc-update-panel" hx-swap="outerHTML">Actualizar ahora</button>
+                    {update_btn}
                     <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar de nuevo</button>
                     <a href="{}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
                 </div>
             </div>"##,
-            escape_html_basic(&info.latest_version),
-            escape_html_basic(&info.current_version),
-            escape_html_basic(&info.release_url)
-        ),
+                escape_html_basic(&info.latest_version),
+                escape_html_basic(&info.current_version),
+                escape_html_basic(&info.release_url)
+            )
+        }
         crate::UpdateStatus::Downloading(ver) => format!(
             r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
                 <span>Descargando y verificando SHA-256 de <strong>v{}</strong>…</span>

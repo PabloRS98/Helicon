@@ -5,9 +5,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.1] — 2026-12-30
+
 ### Changed (Rebrand to Helicon)
 
 - Renamed **Media Catalog** (`Content-Media-Manager`) to **Helicon** across UI, PWA manifest, Tauri desktop bundle, iCal/notifications, and documentation.
+- Added `SECURITY.md`, unified `Helicon_<ver>_<os>_<arch>.<ext>` multi-platform release artifacts + `SHA256SUMS.txt` in `.github/workflows/release.yml`, and `pablors.net` + Buy Me a Coffee links in `README.md` and inside the app.
+- Hardened auto-updater (`crates/mc-core/src/updater.rs`): canonical asset detection, fail-closed SHA-256 verification against `SHA256SUMS.txt`, and automatic disable when running from Winget, Scoop, Homebrew, Flatpak, Microsoft Store, or `/target/`.
 
 ## [2.0.0] — 2026-12-25
 

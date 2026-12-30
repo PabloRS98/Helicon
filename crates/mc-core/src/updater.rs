@@ -165,6 +165,49 @@ pub fn is_dev_binary_path(path: &Path) -> bool {
     s.contains("\\target\\") || s.contains("/target/")
 }
 
+/// Detecta si el binario se ejecuta desde un gestor de paquetes gestionado o carpeta de desarrollo.
+pub fn detect_managed_install(path: &Path) -> Option<&'static str> {
+    if is_dev_binary_path(path) {
+        return Some("desarrollo (/target/)");
+    }
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        return Some("Flatpak");
+    }
+    let s = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    if s.contains("/windowsapps/") {
+        return Some("Microsoft Store");
+    }
+    if s.contains("/microsoft/winget/packages/") || s.contains("/winget/packages/") {
+        return Some("Winget");
+    }
+    if s.contains("/scoop/apps/") {
+        return Some("Scoop");
+    }
+    if s.contains("/opt/homebrew/")
+        || s.contains("/home/linuxbrew/")
+        || s.contains("/usr/local/cellar/")
+        || s.contains("/homebrew/cellar/")
+    {
+        return Some("Homebrew");
+    }
+    if s.starts_with("/app/bin/") {
+        return Some("Flatpak");
+    }
+    None
+}
+
+/// Devuelve el motivo en español si la autoactualización in-app está desactivada para este binario.
+pub fn self_update_blocked_reason(path: &Path) -> Option<String> {
+    detect_managed_install(path).map(|source| {
+        format!(
+            "Autoactualización desactivada: esta instancia se ejecuta desde {source}. Actualiza desde ese canal o descarga la release en GitHub."
+        )
+    })
+}
+
 /// Parsea `SHA256SUMS.txt` en formato `<hash>  <archivo>` (admite espacios, tabulador, `*` y CRLF).
 pub fn parse_sha256sums(content: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
@@ -217,9 +260,20 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
 
 fn pick_asset(assets: &[Value], os: &str) -> Option<(String, String)> {
     let preferred_patterns: &[&str] = match os {
-        "windows" => &["-windows-x64.exe", ".exe", ".msi"],
-        "macos" => &[".dmg"],
-        _ => &[".appimage", ".deb"],
+        "windows" => &[
+            "_windows_x64.exe",
+            "_windows_x64.msi",
+            "-windows-x64.exe",
+            ".exe",
+            ".msi",
+        ],
+        "macos" => &["_macos_aarch64.dmg", "_macos_x64.dmg", ".dmg"],
+        _ => &[
+            "_linux_amd64.appimage",
+            "_linux_amd64.deb",
+            ".appimage",
+            ".deb",
+        ],
     };
 
     for suffix in preferred_patterns {
@@ -648,10 +702,8 @@ pub async fn perform_self_update(info: &UpdateInfo) -> Result<(), String> {
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("No se pudo determinar la ruta del ejecutable: {e}"))?;
 
-    if is_dev_binary_path(&current_exe) {
-        return Err(
-            "Autoactualización bloqueada en compilación de desarrollo (ruta /target/)".to_string(),
-        );
+    if let Some(reason) = self_update_blocked_reason(&current_exe) {
+        return Err(reason);
     }
 
     let new_exe = new_exe_path(&current_exe);
@@ -758,26 +810,63 @@ short_hash  broken.exe
         assert!(!is_dev_binary_path(Path::new(
             r"C:\Users\Pablo\AppData\Local\Programs\Helicon\Helicon.exe"
         )));
+
+        assert_eq!(
+            detect_managed_install(Path::new(
+                r"C:\Users\Pablo\AppData\Local\Microsoft\WinGet\Packages\PabloRS98.Helicon\Helicon.exe"
+            )),
+            Some("Winget")
+        );
+        assert_eq!(
+            detect_managed_install(Path::new(
+                r"C:\Users\Pablo\scoop\apps\helicon\current\Helicon.exe"
+            )),
+            Some("Scoop")
+        );
+        assert_eq!(
+            detect_managed_install(Path::new("/opt/homebrew/Cellar/helicon/2.0.1/bin/helicon")),
+            Some("Homebrew")
+        );
+        assert_eq!(
+            detect_managed_install(Path::new(
+                r"C:\Program Files\WindowsApps\PabloRS98.Helicon\Helicon.exe"
+            )),
+            Some("Microsoft Store")
+        );
+        assert_eq!(
+            detect_managed_install(Path::new(
+                r"C:\Users\Pablo\AppData\Local\Programs\Helicon\Helicon.exe"
+            )),
+            None
+        );
     }
 
     #[test]
     fn parse_release_json_detects_update_and_checksums() {
         let payload = json!({
-            "tag_name": "v2.1.0",
-            "html_url": "https://github.com/PabloRS98/Helicon/releases/tag/v2.1.0",
+            "tag_name": "v2.0.1",
+            "html_url": "https://github.com/PabloRS98/Helicon/releases/tag/v2.0.1",
             "body": "Mejoras",
             "assets": [
                 {
-                    "name": "Helicon-2.1.0-windows-x64.exe",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.1.0/Helicon-2.1.0-windows-x64.exe"
+                    "name": "Helicon_2.0.1_windows_x64.exe",
+                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_windows_x64.exe"
+                },
+                {
+                    "name": "Helicon_2.0.1_windows_x64.msi",
+                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_windows_x64.msi"
+                },
+                {
+                    "name": "Helicon_2.0.1_linux_amd64.AppImage",
+                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_linux_amd64.AppImage"
+                },
+                {
+                    "name": "Helicon_2.0.1_macos_aarch64.dmg",
+                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_macos_aarch64.dmg"
                 },
                 {
                     "name": "SHA256SUMS.txt",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.1.0/SHA256SUMS.txt"
-                },
-                {
-                    "name": "Helicon_2.1.0_amd64.deb",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.1.0/Helicon_2.1.0_amd64.deb"
+                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/SHA256SUMS.txt"
                 }
             ]
         });
@@ -786,11 +875,23 @@ short_hash  broken.exe
         assert!(win.has_update);
         assert_eq!(
             win.asset_name.as_deref(),
-            Some("Helicon-2.1.0-windows-x64.exe")
+            Some("Helicon_2.0.1_windows_x64.exe")
         );
         assert!(win.checksums_url.is_some());
 
-        let same = parse_release_json("2.1.0", &payload, "windows").unwrap();
+        let linux = parse_release_json("2.0.0", &payload, "linux").unwrap();
+        assert_eq!(
+            linux.asset_name.as_deref(),
+            Some("Helicon_2.0.1_linux_amd64.AppImage")
+        );
+
+        let mac = parse_release_json("2.0.0", &payload, "macos").unwrap();
+        assert_eq!(
+            mac.asset_name.as_deref(),
+            Some("Helicon_2.0.1_macos_aarch64.dmg")
+        );
+
+        let same = parse_release_json("2.0.1", &payload, "windows").unwrap();
         assert!(!same.has_update);
     }
 
