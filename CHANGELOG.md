@@ -5,6 +5,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.2] — 2026-12-30
+
+### Fixed
+
+- Hidden console CMD window on Windows release builds (`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`).
+- Replaced public screenshots in `docs/screenshots/` with synthetic demo data (`Alex`) and removed hardcoded personal paths/names from tests and templates.
+
 ## [2.0.1] — 2026-12-30
 
 ### Changed (Rebrand to Helicon)
