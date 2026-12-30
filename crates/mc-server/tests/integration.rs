@@ -122,7 +122,7 @@ async fn all_screens_htmx_microactions_undo_lists_ical_webhooks_and_sync() {
     let (user_id, webhook_token, item_id, ep_id) = state
         .db
         .with_conn(|c| {
-            let u = create_usuario(c, "Pablo", None)?;
+            let u = create_usuario(c, "Alex", None)?;
             let it = create_item(
                 c,
                 u.id,
@@ -351,8 +351,10 @@ async fn all_screens_htmx_microactions_undo_lists_ical_webhooks_and_sync() {
 
 #[tokio::test]
 async fn auto_login_on_prod_db_snapshot() {
-    let prod =
-        Path::new("/home/pablors/.gemini/antigravity-cli/scratch/prod-snapshot/media-prod-copy.db");
+    let Ok(snapshot_path) = std::env::var("MC_PROD_SNAPSHOT_PATH") else {
+        return;
+    };
+    let prod = Path::new(&snapshot_path);
     if !prod.exists() {
         return;
     }
@@ -365,8 +367,6 @@ async fn auto_login_on_prod_db_snapshot() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let html = body_string(resp.into_body()).await;
-    assert!(html.contains("Pablo"));
 
     let resp = app
         .oneshot(Request::get("/catalogo").body(Body::empty()).unwrap())

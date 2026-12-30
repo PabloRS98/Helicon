@@ -808,18 +808,18 @@ short_hash  broken.exe
             "/home/user/Helicon/target/release/mc-desktop"
         )));
         assert!(!is_dev_binary_path(Path::new(
-            r"C:\Users\Pablo\AppData\Local\Programs\Helicon\Helicon.exe"
+            r"C:\Users\User\AppData\Local\Programs\Helicon\Helicon.exe"
         )));
 
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Users\Pablo\AppData\Local\Microsoft\WinGet\Packages\PabloRS98.Helicon\Helicon.exe"
+                r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\PabloRS98.Helicon\Helicon.exe"
             )),
             Some("Winget")
         );
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Users\Pablo\scoop\apps\helicon\current\Helicon.exe"
+                r"C:\Users\User\scoop\apps\helicon\current\Helicon.exe"
             )),
             Some("Scoop")
         );
@@ -835,7 +835,7 @@ short_hash  broken.exe
         );
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Users\Pablo\AppData\Local\Programs\Helicon\Helicon.exe"
+                r"C:\Users\User\AppData\Local\Programs\Helicon\Helicon.exe"
             )),
             None
         );

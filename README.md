@@ -31,19 +31,12 @@ Linux, macOS) powered by **Tauri v2**.
 > **Note on unsigned desktop installers**: All desktop installers are built automatically in GitHub Actions at zero cost without a paid code-signing certificate. On first launch, Windows SmartScreen or macOS Gatekeeper may ask you to confirm (*More info → Run anyway* / *Right-click → Open*).
 
 <details>
-<summary>More screenshots (onboarding, catalog, movies, series, games, podcasts, item detail, calendar, stats, import, settings)</summary>
+<summary>More screenshots (catalog, item detail, calendar, stats)</summary>
 
-![Onboarding & visible media](docs/screenshots/bienvenida.png)
 ![Catalog](docs/screenshots/catalog.png)
-![Movies](docs/screenshots/peliculas.png)
-![Series](docs/screenshots/series.png)
-![Games](docs/screenshots/juegos.png)
-![Podcasts](docs/screenshots/podcast.png)
 ![Item detail](docs/screenshots/detail.png)
 ![Monthly calendar](docs/screenshots/calendario.png)
 ![Stats](docs/screenshots/stats.png)
-![Import](docs/screenshots/importar.png)
-![Settings & category colors](docs/screenshots/ajustes.png)
 
 </details>
 

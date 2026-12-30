@@ -205,7 +205,7 @@ mod tests {
 
         let item_id = db
             .with_conn(|c| {
-                c.execute("INSERT INTO usuarios (nombre) VALUES ('Pablo')", [])?;
+                c.execute("INSERT INTO usuarios (nombre) VALUES ('Alex')", [])?;
                 let uid = c.last_insert_rowid();
                 c.execute(
                     "INSERT INTO media_items (usuario_id, media_type, title, status, playtime_hours, exe_process_name)
