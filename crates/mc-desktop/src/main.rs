@@ -1,3 +1,6 @@
+// Evita que aparezca una ventana de consola CMD en Windows en builds de release.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(not(feature = "gui"))]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
