@@ -1,8 +1,9 @@
 use mc_core::config::{AppSettings, BootstrapConfig, ConnectionMode};
 use mc_core::db::Database;
-use mc_server::{build_app, build_state, scheduler};
+use mc_server::{build_app, build_state, scheduler, DesktopUpdaterBridge};
 use std::fs;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -84,6 +85,13 @@ pub fn normalize_remote_url(url: &str) -> String {
 /// Arranca `mc-server` en `127.0.0.1:0` (puerto efímero real) en modo `Local` o `SyncDocker`,
 /// o devuelve la URL remota en modo `RemoteDocker`.
 pub async fn start_from_bootstrap(bootstrap: &BootstrapConfig) -> Result<LaunchTarget, String> {
+    start_from_bootstrap_with_bridge(bootstrap, None).await
+}
+
+pub async fn start_from_bootstrap_with_bridge(
+    bootstrap: &BootstrapConfig,
+    updater_bridge: Option<Arc<dyn DesktopUpdaterBridge>>,
+) -> Result<LaunchTarget, String> {
     match &bootstrap.connection_mode {
         ConnectionMode::RemoteDocker { url } => {
             let normalized = normalize_remote_url(url);
@@ -94,8 +102,9 @@ pub async fn start_from_bootstrap(bootstrap: &BootstrapConfig) -> Result<LaunchT
         }
         ConnectionMode::Local | ConnectionMode::SyncDocker { .. } => {
             let settings = build_settings_from_bootstrap(bootstrap)?;
-            let state = build_state(settings, bootstrap.clone())
+            let mut state = build_state(settings, bootstrap.clone())
                 .map_err(|e| format!("Error iniciando estado de mc-server: {e}"))?;
+            state.updater_bridge = updater_bridge;
             let db = state.db.clone();
             let _scheduler_handles = scheduler::spawn_scheduler(state.clone());
             let app = build_app(state).await;

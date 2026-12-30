@@ -87,6 +87,9 @@ jobs:
 
       - name: Build Tauri bundles
         working-directory: crates/mc-desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: cargo tauri build --bundles ${{ matrix.bundles }} -- --locked --features gui
 
       - name: Normalize asset names
@@ -107,8 +110,14 @@ jobs:
               */msi/*.msi)
                 cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.msi"
                 ;;
+              */msi/*.msi.sig)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.msi.sig"
+                ;;
               */nsis/*-setup.exe)
                 cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.exe"
+                ;;
+              */nsis/*-setup.exe.sig)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.exe.sig"
                 ;;
               */deb/*.deb)
                 cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.deb"
@@ -116,8 +125,17 @@ jobs:
               */appimage/*.AppImage)
                 cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.AppImage"
                 ;;
+              */appimage/*.AppImage.sig)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.AppImage.sig"
+                ;;
               */dmg/*.dmg)
                 cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.dmg"
+                ;;
+              */macos/*.app.tar.gz)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.app.tar.gz"
+                ;;
+              */macos/*.app.tar.gz.sig)
+                cp "$f" "dist/Helicon_${VER}_${OS_LABEL}.app.tar.gz.sig"
                 ;;
             esac
           done
@@ -143,10 +161,44 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Generate latest.json (Tauri signed updater)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+          ver = os.environ["TAG"].lstrip("v")
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/v{ver}"
+          dist = pathlib.Path("dist")
+          candidates = {
+              "windows-x86_64": f"Helicon_{ver}_windows_x64.exe",
+              "linux-x86_64": f"Helicon_{ver}_linux_amd64.AppImage",
+              "darwin-aarch64": f"Helicon_{ver}_macos_aarch64.app.tar.gz",
+          }
+          platforms = {}
+          for target, fname in candidates.items():
+              sig = dist / f"{fname}.sig"
+              if (dist / fname).exists() and sig.exists():
+                  platforms[target] = {
+                      "signature": sig.read_text(encoding="utf-8").strip(),
+                      "url": f"{base}/{fname}",
+                  }
+          manifest = {
+              "version": ver,
+              "notes": f"Helicon v{ver} (actualización firmada).",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          (dist / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
-          sha256sum Helicon_* > SHA256SUMS.txt
+          sha256sum Helicon_* latest.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -154,6 +206,7 @@ jobs:
         with:
           files: |
             dist/Helicon_*
+            dist/latest.json
             dist/SHA256SUMS.txt
           name: "Helicon ${{ github.ref_name }}"
           generate_release_notes: true

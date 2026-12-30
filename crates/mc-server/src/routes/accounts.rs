@@ -207,9 +207,13 @@ pub async fn ajustes_get(
         "github_releases_url".into(),
         json!(mc_core::updater::GITHUB_RELEASES_PAGE_URL),
     );
+    let pre_update_backup = mc_core::updater::latest_pre_update_backup(&state.backups_dir());
     ctx.insert(
         "update_panel_html".into(),
-        json!(render_update_panel(&update_snap)),
+        json!(render_update_panel(
+            &update_snap,
+            pre_update_backup.as_ref()
+        )),
     );
     state.render("ajustes.html", serde_json::Value::Object(ctx))
 }
@@ -728,12 +732,27 @@ fn escape_html_basic(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn render_update_panel(status: &crate::UpdateStatus) -> String {
+fn render_update_panel(
+    status: &crate::UpdateStatus,
+    backup: Option<&mc_core::updater::PreUpdateBackupInfo>,
+) -> String {
     let cur = env!("CARGO_PKG_VERSION");
     let gh = mc_core::updater::GITHUB_RELEASES_PAGE_URL;
-    match status {
+    let backup_html = match backup {
+        Some(b) => format!(
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:8px;width:100%;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle, rgba(255,255,255,0.08));">
+                <span class="mc-muted">Copia previa disponible: <strong>v{}</strong> ({})</span>
+                <button type="button" class="mc-btn mc-btn-sm mc-btn-ghost" hx-post="/ajustes/actualizaciones/restaurar" hx-confirm="¿Restaurar la base de datos y portadas de la copia previa (v{})? Se guardará una copia de seguridad de los datos actuales antes de restaurar." hx-target="#mc-update-panel" hx-swap="outerHTML">Restaurar datos previos</button>
+            </div>"##,
+            escape_html_basic(&b.previous_version),
+            escape_html_basic(&b.created_at),
+            escape_html_basic(&b.previous_version)
+        ),
+        None => String::new(),
+    };
+    let main_html = match status {
         crate::UpdateStatus::Idle => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;">
                 <span class="mc-muted">Versión actual: <strong>v{cur}</strong> · Sin comprobar todavía.</span>
                 <div class="mc-row" style="gap:8px;">
                     <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar actualizaciones</button>
@@ -742,13 +761,13 @@ fn render_update_panel(status: &crate::UpdateStatus) -> String {
             </div>"##
         ),
         crate::UpdateStatus::Checking => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
-                <span>Buscando actualizaciones en GitHub Releases…</span>
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
+                <span>Buscando actualizaciones firmadas en GitHub Releases…</span>
                 <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
             </div>"##
         ),
         crate::UpdateStatus::UpToDate(ver) => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;">
                 <span style="color:var(--positive);">✓ Helicon está actualizado (<strong>v{}</strong>).</span>
                 <div class="mc-row" style="gap:8px;">
                     <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar actualizaciones</button>
@@ -769,8 +788,8 @@ fn render_update_panel(status: &crate::UpdateStatus) -> String {
                 None => r##"<button type="button" class="mc-btn mc-btn-sm mc-btn-primary" hx-post="/ajustes/actualizaciones/instalar" hx-target="#mc-update-panel" hx-swap="outerHTML">Actualizar ahora</button>"##.to_string(),
             };
             format!(
-                r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
-                <span>Nueva versión disponible: <strong>v{}</strong> (actual: v{}).</span>
+                r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;">
+                <span>Nueva versión firmada disponible: <strong>v{}</strong> (actual: v{}).</span>
                 <div class="mc-row" style="gap:8px;">
                     {update_btn}
                     <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Buscar de nuevo</button>
@@ -782,21 +801,27 @@ fn render_update_panel(status: &crate::UpdateStatus) -> String {
                 escape_html_basic(&info.release_url)
             )
         }
+        crate::UpdateStatus::BackingUp(ver) => format!(
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
+                <span>Creando copia de seguridad antes de instalar <strong>v{}</strong>…</span>
+            </div>"##,
+            escape_html_basic(ver)
+        ),
         crate::UpdateStatus::Downloading(ver) => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
-                <span>Descargando y verificando SHA-256 de <strong>v{}</strong>…</span>
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;" hx-get="/ajustes/actualizaciones/estado" hx-trigger="every 1s" hx-swap="outerHTML">
+                <span>Esperando confirmación / descargando actualización firmada <strong>v{}</strong>…</span>
                 <a href="{gh}" target="_blank" rel="noopener noreferrer" class="mc-btn mc-btn-sm mc-btn-ghost">Ver en GitHub ↗</a>
             </div>"##,
             escape_html_basic(ver)
         ),
         crate::UpdateStatus::Restarting(ver) => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;">
                 <span style="color:var(--positive);">✓ Actualizado a <strong>v{}</strong>. Reiniciando Helicon…</span>
             </div>"##,
             escape_html_basic(ver)
         ),
         crate::UpdateStatus::Error(err) => format!(
-            r##"<div id="mc-update-panel" class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;">
+            r##"<div class="mc-row mc-between" style="flex-wrap:wrap;gap:10px;width:100%;">
                 <span style="color:var(--negative);">✕ {}</span>
                 <div class="mc-row" style="gap:8px;">
                     <button type="button" class="mc-btn mc-btn-sm" hx-post="/ajustes/actualizaciones/buscar" hx-target="#mc-update-panel" hx-swap="outerHTML">Reintentar</button>
@@ -805,7 +830,10 @@ fn render_update_panel(status: &crate::UpdateStatus) -> String {
             </div>"##,
             escape_html_basic(err)
         ),
-    }
+    };
+    format!(
+        r#"<div id="mc-update-panel" class="mc-col" style="gap:4px;">{main_html}{backup_html}</div>"#
+    )
 }
 
 pub async fn ajustes_actualizaciones_estado(State(state): State<AppState>) -> Response {
@@ -814,7 +842,8 @@ pub async fn ajustes_actualizaciones_estado(State(state): State<AppState>) -> Re
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
-    axum::response::Html(render_update_panel(&snap)).into_response()
+    let backup = mc_core::updater::latest_pre_update_backup(&state.backups_dir());
+    axum::response::Html(render_update_panel(&snap, backup.as_ref())).into_response()
 }
 
 pub async fn ajustes_actualizaciones_buscar(
@@ -824,12 +853,21 @@ pub async fn ajustes_actualizaciones_buscar(
     if let Err(resp) = require_user_or_redirect(&user_opt) {
         return resp;
     }
+    let backup = mc_core::updater::latest_pre_update_backup(&state.backups_dir());
+    let Some(bridge) = state.updater_bridge.clone() else {
+        let msg = "Las actualizaciones integradas solo están disponibles en la app de escritorio (Tauri). En Docker/servidor actualiza la imagen o consulta GitHub Releases.".to_string();
+        let err = crate::UpdateStatus::Error(msg);
+        if let Ok(mut g) = state.update_state.write() {
+            *g = err.clone();
+        }
+        return axum::response::Html(render_update_panel(&err, backup.as_ref())).into_response();
+    };
     if let Ok(mut g) = state.update_state.write() {
         *g = crate::UpdateStatus::Checking;
     }
     let st_arc = state.update_state.clone();
     tokio::spawn(async move {
-        let next = match mc_core::updater::check_for_updates(env!("CARGO_PKG_VERSION")).await {
+        let next = match bridge.check_for_updates().await {
             Ok(info) if info.has_update => crate::UpdateStatus::Available(info),
             Ok(info) => crate::UpdateStatus::UpToDate(info.current_version),
             Err(e) => crate::UpdateStatus::Error(e),
@@ -838,7 +876,11 @@ pub async fn ajustes_actualizaciones_buscar(
             *g = next;
         }
     });
-    axum::response::Html(render_update_panel(&crate::UpdateStatus::Checking)).into_response()
+    axum::response::Html(render_update_panel(
+        &crate::UpdateStatus::Checking,
+        backup.as_ref(),
+    ))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -872,6 +914,13 @@ pub async fn ajustes_actualizaciones_instalar(
     if let Err(resp) = require_user_or_redirect(&user_opt) {
         return resp;
     }
+    let backup = mc_core::updater::latest_pre_update_backup(&state.backups_dir());
+    let Some(bridge) = state.updater_bridge.clone() else {
+        let err = crate::UpdateStatus::Error(
+            "No hay actualizador de escritorio activo en esta instancia.".into(),
+        );
+        return axum::response::Html(render_update_panel(&err, backup.as_ref())).into_response();
+    };
     let info_opt = match state.update_state.read() {
         Ok(g) => match &*g {
             crate::UpdateStatus::Available(info) => Some(info.clone()),
@@ -882,22 +931,26 @@ pub async fn ajustes_actualizaciones_instalar(
     let Some(info) = info_opt else {
         let err =
             crate::UpdateStatus::Error("No hay una actualización lista para instalar.".into());
-        return axum::response::Html(render_update_panel(&err)).into_response();
+        return axum::response::Html(render_update_panel(&err, backup.as_ref())).into_response();
     };
     let ver = info.latest_version.clone();
     let ver_resp = ver.clone();
+    let info_cancel = info.clone();
     if let Ok(mut g) = state.update_state.write() {
         *g = crate::UpdateStatus::Downloading(ver.clone());
     }
     let st_arc = state.update_state.clone();
     tokio::spawn(async move {
-        match mc_core::updater::perform_self_update(&info).await {
-            Ok(()) => {
+        match bridge.prompt_and_install(ver.clone()).await {
+            Ok(true) => {
                 if let Ok(mut g) = st_arc.write() {
                     *g = crate::UpdateStatus::Restarting(ver);
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                std::process::exit(0);
+            }
+            Ok(false) => {
+                if let Ok(mut g) = st_arc.write() {
+                    *g = crate::UpdateStatus::Available(info_cancel);
+                }
             }
             Err(e) => {
                 if let Ok(mut g) = st_arc.write() {
@@ -906,10 +959,39 @@ pub async fn ajustes_actualizaciones_instalar(
             }
         }
     });
-    axum::response::Html(render_update_panel(&crate::UpdateStatus::Downloading(
-        ver_resp,
-    )))
+    axum::response::Html(render_update_panel(
+        &crate::UpdateStatus::Downloading(ver_resp),
+        backup.as_ref(),
+    ))
     .into_response()
+}
+
+pub async fn ajustes_actualizaciones_restaurar(
+    State(state): State<AppState>,
+    Extension(CurrentUser(user_opt)): Extension<CurrentUser>,
+) -> Response {
+    if let Err(resp) = require_user_or_redirect(&user_opt) {
+        return resp;
+    }
+    let bs_path = BootstrapConfig::default_path();
+    let data_dir = state.data_dir();
+    let backups_dir = state.backups_dir();
+    let next = match mc_core::updater::restore_pre_update_backup(
+        &data_dir,
+        &backups_dir,
+        Some(&bs_path),
+    ) {
+        Ok(info) => crate::UpdateStatus::Error(format!(
+            "Copia previa (v{}) restaurada correctamente. Reinicia Helicon para cargar los datos restaurados.",
+            info.previous_version
+        )),
+        Err(e) => crate::UpdateStatus::Error(format!("No se pudo restaurar la copia: {e}")),
+    };
+    if let Ok(mut g) = state.update_state.write() {
+        *g = next.clone();
+    }
+    let backup = mc_core::updater::latest_pre_update_backup(&backups_dir);
+    axum::response::Html(render_update_panel(&next, backup.as_ref())).into_response()
 }
 
 pub async fn ajustes_eliminar_cuenta(

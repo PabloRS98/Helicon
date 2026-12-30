@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Helicon",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "identifier": "com.pablors.helicon",
   "build": {
     "frontendDist": "../../assets/static"
@@ -24,8 +24,17 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIxM0Q0RjlEQTJFOEU1NUQKUldSZDVlaWluVTg5SVhFVU0rNXhkK1NJUTV2QU4zQVpqSnJqKyt5cGIyZ2dEakJqS2wyZHhzcnYK",
+      "endpoints": [
+        "https://github.com/PabloRS98/Helicon/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["msi", "nsis", "deb", "appimage", "dmg"],
     "icon": [
       "icons/32x32.png",

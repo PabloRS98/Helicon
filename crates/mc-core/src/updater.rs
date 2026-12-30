@@ -1,24 +1,18 @@
+use chrono::Utc;
+use rusqlite::backup::Backup;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const GITHUB_OWNER: &str = "PabloRS98";
 pub const GITHUB_REPO: &str = "Helicon";
-pub const GITHUB_RELEASES_LATEST_URL: &str =
-    "https://api.github.com/repos/PabloRS98/Helicon/releases/latest";
-pub const GITHUB_RELEASES_DOWNLOAD_PREFIX: &str =
-    "https://github.com/PabloRS98/Helicon/releases/download/";
-pub const GITHUB_RELEASES_PAGE_URL: &str = "https://github.com/PabloRS98/Helicon/releases/latest";
-pub const UNINSTALL_REG_KEY: &str =
-    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Helicon";
-pub const SHA256SUMS_FILENAME: &str = "SHA256SUMS.txt";
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const GITHUB_RELEASES_PAGE_URL: &str = "https://github.com/PabloRS98/Helicon/releases";
+pub const GITHUB_UPDATER_ENDPOINT: &str =
+    "https://github.com/PabloRS98/Helicon/releases/latest/download/latest.json";
+pub const PRE_UPDATE_MANIFEST_FILENAME: &str = "pre-update-latest.json";
 
 /// Identificador pre-release según SemVer 2.0.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +53,6 @@ impl Ord for SemVer {
         match (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)) {
             Ordering::Equal => match (self.pre_release.is_empty(), other.pre_release.is_empty()) {
                 (true, true) => Ordering::Equal,
-                // Una versión estable siempre es mayor que su pre-release (1.0.0-rc.10 < 1.0.0).
                 (true, false) => Ordering::Greater,
                 (false, true) => Ordering::Less,
                 (false, false) => {
@@ -113,7 +106,6 @@ pub fn parse_semver(raw: &str) -> Option<SemVer> {
                 return None;
             }
             if id.chars().all(|c| c.is_ascii_digit()) {
-                // Según SemVer 2.0.0, identificadores numéricos no llevan ceros a la izquierda salvo "0".
                 if id.len() > 1 && id.starts_with('0') {
                     return None;
                 }
@@ -141,6 +133,7 @@ pub fn is_newer(current: &str, candidate: &str) -> bool {
     }
 }
 
+/// Información ligera de una actualización detectada por el actualizador oficial firmado de Tauri v2.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateInfo {
     pub current_version: String,
@@ -148,15 +141,6 @@ pub struct UpdateInfo {
     pub has_update: bool,
     pub release_url: String,
     pub release_notes: Option<String>,
-    pub asset_name: Option<String>,
-    pub download_url: Option<String>,
-    pub checksums_url: Option<String>,
-}
-
-/// Valida que la URL pertenezca estrictamente a las descargas de GitHub Releases del repo.
-pub fn is_allowed_download_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.starts_with(GITHUB_RELEASES_DOWNLOAD_PREFIX) && !trimmed.contains("..")
 }
 
 /// Bloquea autoactualizaciones cuando el binario corre desde una carpeta de desarrollo (`\target\` / `/target/`).
@@ -208,527 +192,257 @@ pub fn self_update_blocked_reason(path: &Path) -> Option<String> {
     })
 }
 
-/// Parsea `SHA256SUMS.txt` en formato `<hash>  <archivo>` (admite espacios, tabulador, `*` y CRLF).
-pub fn parse_sha256sums(content: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let Some(hash_raw) = parts.next() else {
-            continue;
-        };
-        let Some(name_raw) = parts.next() else {
-            continue;
-        };
-        let hash = hash_raw.to_ascii_lowercase();
-        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            continue;
-        }
-        let name = name_raw.trim_start_matches('*').trim().to_string();
-        if !name.is_empty() {
-            map.insert(name, hash);
-        }
-    }
-    map
+/// Registro de la última copia de seguridad creada justo antes de actualizar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreUpdateBackupInfo {
+    pub previous_version: String,
+    pub target_version: Option<String>,
+    pub created_at: String,
+    pub backup_dir: PathBuf,
+    pub db_file: PathBuf,
+    pub covers_copied: usize,
+    pub bootstrap_copied: bool,
 }
 
-/// Calcula el SHA-256 en hex minúsculas de un archivo en disco.
-pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("No se pudo leer {}: {e}", path.display()))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Ok(hex::encode(hasher.finalize()))
+fn check_sqlite_integrity(path: &Path) -> Result<(), String> {
+    let conn = Connection::open(path)
+        .map_err(|e| format!("No se pudo abrir la base de datos {}: {e}", path.display()))?;
+    let res: String = conn
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .map_err(|e| format!("Error comprobando integridad SQLite: {e}"))?;
+    if res.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(format!("La comprobación de integridad falló: {res}"))
+    }
 }
 
-/// Verifica que un archivo coincida exactamente con su hash esperado en `SHA256SUMS.txt`.
-pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
-    let expected = expected_hex.trim().to_ascii_lowercase();
-    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("Hash SHA-256 esperado inválido".to_string());
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
+    if !src.exists() {
+        return Ok(0);
     }
-    let actual = sha256_file_hex(path)?;
-    if actual != expected {
-        return Err(format!(
-            "SHA-256 no coincide (esperado: {expected}, obtenido: {actual})"
-        ));
+    fs::create_dir_all(dst).map_err(|e| format!("No se pudo crear {}: {e}", dst.display()))?;
+    let mut count = 0usize;
+    let entries =
+        fs::read_dir(src).map_err(|e| format!("No se pudo leer {}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Error leyendo entrada de directorio: {e}"))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("Error consultando tipo de {}: {e}", from.display()))?;
+        if ft.is_dir() {
+            count += copy_dir_recursive(&from, &to)?;
+        } else if ft.is_file() {
+            fs::copy(&from, &to).map_err(|e| {
+                format!(
+                    "No se pudo copiar {} a {}: {e}",
+                    from.display(),
+                    to.display()
+                )
+            })?;
+            count += 1;
+        }
     }
+    Ok(count)
+}
+
+fn is_path_inside(candidate: &Path, parent: &Path) -> bool {
+    let c = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    let p = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    c.starts_with(&p)
+}
+
+fn sqlite_online_backup(src_db: &Path, dst_db: &Path) -> Result<(), String> {
+    let src = Connection::open(src_db)
+        .map_err(|e| format!("No se pudo abrir la BD origen {}: {e}", src_db.display()))?;
+    let mut dst = Connection::open(dst_db)
+        .map_err(|e| format!("No se pudo crear la BD de copia {}: {e}", dst_db.display()))?;
+    {
+        let backup = Backup::new(&src, &mut dst)
+            .map_err(|e| format!("No se pudo iniciar la copia SQLite: {e}"))?;
+        backup
+            .run_to_completion(64, Duration::from_millis(5), None)
+            .map_err(|e| format!("Falló la copia de seguridad SQLite: {e}"))?;
+    }
+    drop(dst);
+    check_sqlite_integrity(dst_db)?;
     Ok(())
 }
 
-fn pick_asset(assets: &[Value], os: &str) -> Option<(String, String)> {
-    let preferred_patterns: &[&str] = match os {
-        "windows" => &[
-            "_windows_x64.exe",
-            "_windows_x64.msi",
-            "-windows-x64.exe",
-            ".exe",
-            ".msi",
-        ],
-        "macos" => &["_macos_aarch64.dmg", "_macos_x64.dmg", ".dmg"],
-        _ => &[
-            "_linux_amd64.appimage",
-            "_linux_amd64.deb",
-            ".appimage",
-            ".deb",
-        ],
-    };
-
-    for suffix in preferred_patterns {
-        for asset in assets {
-            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let lower = name.to_ascii_lowercase();
-            if lower.ends_with(suffix) {
-                if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
-                    if is_allowed_download_url(url) {
-                        return Some((name.to_string(), url.to_string()));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn find_checksums_url(assets: &[Value]) -> Option<String> {
-    for asset in assets {
-        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if name.eq_ignore_ascii_case(SHA256SUMS_FILENAME) {
-            if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
-                if is_allowed_download_url(url) {
-                    return Some(url.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-pub fn parse_release_json(current_version: &str, json: &Value, os: &str) -> Option<UpdateInfo> {
-    let tag = json.get("tag_name").and_then(|v| v.as_str())?;
-    let _ = parse_semver(tag)?;
-    let _ = parse_semver(current_version)?;
-    let release_url = json
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or(GITHUB_RELEASES_PAGE_URL)
-        .to_string();
-    let release_notes = json
-        .get("body")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let assets = json
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .map(|a| a.as_slice())
-        .unwrap_or(&[]);
-    let (asset_name, download_url) = match pick_asset(assets, os) {
-        Some((n, u)) => (Some(n), Some(u)),
-        None => (None, None),
-    };
-    let checksums_url = find_checksums_url(assets);
-
-    Some(UpdateInfo {
-        current_version: current_version.trim_start_matches(['v', 'V']).to_string(),
-        latest_version: tag.trim_start_matches(['v', 'V']).to_string(),
-        has_update: is_newer(current_version, tag),
-        release_url,
-        release_notes,
-        asset_name,
-        download_url,
-        checksums_url,
-    })
-}
-
-/// Descarga texto HTTPS (usando `curl.exe` oculto con `CREATE_NO_WINDOW` en Windows).
-#[cfg(windows)]
-fn fetch_https_text(url: &str, current_version: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    let output = Command::new("curl.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "-fsSL",
-            "--max-time",
-            "15",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-A",
-            &format!("Helicon-Desktop/{current_version}"),
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("No se pudo ejecutar curl.exe: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("curl.exe falló: {}", stderr.trim()));
-    }
-    String::from_utf8(output.stdout).map_err(|e| format!("Respuesta UTF-8 inválida: {e}"))
-}
-
-/// Descarga un archivo HTTPS a disco (usando `curl.exe` oculto con `CREATE_NO_WINDOW` en Windows).
-#[cfg(windows)]
-fn download_https_file(url: &str, dest: &Path, current_version: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    if !is_allowed_download_url(url) {
-        return Err(format!("URL de descarga no permitida: {url}"));
-    }
-
-    let output = Command::new("curl.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "-fsSL",
-            "--max-time",
-            "120",
-            "-A",
-            &format!("Helicon-Desktop/{current_version}"),
-            "-o",
-            &dest.to_string_lossy(),
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("No se pudo ejecutar curl.exe: {e}"))?;
-
-    if !output.status.success() {
-        let _ = fs::remove_file(dest);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Error descargando archivo: {}", stderr.trim()));
-    }
-    Ok(())
-}
-
-/// Consulta `releases/latest` en GitHub sin bloquear el hilo de UI.
-pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
-    #[cfg(windows)]
-    {
-        let ver = current_version.to_string();
-        let raw =
-            tokio::task::spawn_blocking(move || fetch_https_text(GITHUB_RELEASES_LATEST_URL, &ver))
-                .await
-                .map_err(|e| format!("Hilo de comprobación interrumpido: {e}"))??;
-        let json: Value =
-            serde_json::from_str(&raw).map_err(|e| format!("JSON inválido de GitHub: {e}"))?;
-        parse_release_json(current_version, &json, "windows")
-            .ok_or_else(|| "No se pudo extraer versión SemVer 2.0.0 de la release".to_string())
-    }
-
-    #[cfg(not(windows))]
-    {
-        let client = reqwest::Client::builder()
-            .user_agent(format!("Helicon-Desktop/{current_version}"))
-            .min_tls_version(reqwest::tls::Version::TLS_1_2)
-            .https_only(true)
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
-
-        let resp = client
-            .get(GITHUB_RELEASES_LATEST_URL)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .map_err(|e| format!("Error consultando GitHub Releases: {e}"))?;
-
-        if !resp.status().is_success() {
-            return Err(format!("GitHub Releases devolvió HTTP {}", resp.status()));
-        }
-
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("JSON inválido de GitHub Releases: {e}"))?;
-
-        parse_release_json(current_version, &json, std::env::consts::OS)
-            .ok_or_else(|| "No se pudo extraer versión SemVer 2.0.0 de la release".to_string())
-    }
-}
-
-/// Descarga y verifica fail-closed el binario y `SHA256SUMS.txt`.
-pub async fn download_and_verify_release(
-    info: &UpdateInfo,
-    dest_path: &Path,
-) -> Result<(), String> {
-    let asset_name = info
-        .asset_name
-        .as_deref()
-        .ok_or_else(|| "La release no incluye instalador compatible".to_string())?;
-    let download_url = info
-        .download_url
-        .as_deref()
-        .ok_or_else(|| "Falta URL de descarga en la release".to_string())?;
-    let checksums_url = info
-        .checksums_url
-        .as_deref()
-        .ok_or_else(|| "Falta SHA256SUMS.txt en la release (abortado por seguridad)".to_string())?;
-
-    if !is_allowed_download_url(download_url) || !is_allowed_download_url(checksums_url) {
-        return Err("URL de descarga fuera del repositorio oficial (abortado)".to_string());
-    }
-
-    let sums_tmp = dest_path.with_extension("SHA256SUMS.tmp");
-    let current_ver = info.current_version.clone();
-
-    #[cfg(windows)]
-    {
-        let dl_url = download_url.to_string();
-        let cs_url = checksums_url.to_string();
-        let dest_c = dest_path.to_path_buf();
-        let sums_c = sums_tmp.clone();
-        tokio::task::spawn_blocking(move || {
-            download_https_file(&cs_url, &sums_c, &current_ver)?;
-            if let Err(e) = download_https_file(&dl_url, &dest_c, &current_ver) {
-                let _ = fs::remove_file(&sums_c);
-                return Err(e);
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| format!("Hilo de descarga interrumpido: {e}"))??;
-    }
-
-    #[cfg(not(windows))]
-    {
-        let client = reqwest::Client::builder()
-            .user_agent(format!("Helicon-Desktop/{current_ver}"))
-            .min_tls_version(reqwest::tls::Version::TLS_1_2)
-            .https_only(true)
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
-
-        let sums_bytes = client
-            .get(checksums_url)
-            .send()
-            .await
-            .map_err(|e| format!("Error descargando SHA256SUMS.txt: {e}"))?
-            .error_for_status()
-            .map_err(|e| format!("Error HTTP en SHA256SUMS.txt: {e}"))?
-            .bytes()
-            .await
-            .map_err(|e| format!("Error leyendo SHA256SUMS.txt: {e}"))?;
-        fs::write(&sums_tmp, &sums_bytes)
-            .map_err(|e| format!("No se pudo guardar SHA256SUMS.txt temporal: {e}"))?;
-
-        let bin_bytes = match client
-            .get(download_url)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-        {
-            Ok(resp) => match resp.bytes().await {
-                Ok(b) => b,
-                Err(e) => {
-                    let _ = fs::remove_file(&sums_tmp);
-                    return Err(format!("Error leyendo binario: {e}"));
-                }
-            },
-            Err(e) => {
-                let _ = fs::remove_file(&sums_tmp);
-                return Err(format!("Error descargando binario: {e}"));
-            }
-        };
-        if let Err(e) = fs::write(dest_path, &bin_bytes) {
-            let _ = fs::remove_file(&sums_tmp);
-            let _ = fs::remove_file(dest_path);
-            return Err(format!("No se pudo escribir binario temporal: {e}"));
-        }
-    }
-
-    let sums_content = fs::read_to_string(&sums_tmp).unwrap_or_default();
-    let _ = fs::remove_file(&sums_tmp);
-    let parsed_sums = parse_sha256sums(&sums_content);
-    let expected_hash = match parsed_sums.get(asset_name) {
-        Some(h) => h.clone(),
-        None => {
-            let _ = fs::remove_file(dest_path);
+/// Crea una copia completa de los datos (SQLite online backup + portadas + bootstrap.toml)
+/// **fuera de la carpeta del programa** antes de actualizar.
+/// Si cualquier paso falla, elimina la carpeta incompleta y devuelve `Err` para abortar la actualización.
+pub fn create_pre_update_backup(
+    data_dir: &Path,
+    backups_dir: &Path,
+    bootstrap_path: Option<&Path>,
+    current_version: &str,
+    target_version: Option<&str>,
+    program_dir: Option<&Path>,
+) -> Result<PreUpdateBackupInfo, String> {
+    if let Some(exe_dir) = program_dir {
+        if is_path_inside(backups_dir, exe_dir) {
             return Err(format!(
-                "No se encontró el hash de '{asset_name}' en SHA256SUMS.txt (abortado)"
+                "La carpeta de copias ({}) está dentro de la carpeta del programa ({}). Actualización cancelada por seguridad.",
+                backups_dir.display(),
+                exe_dir.display()
             ));
         }
-    };
-
-    if let Err(e) = verify_file_sha256(dest_path, &expected_hash) {
-        let _ = fs::remove_file(dest_path);
-        return Err(e);
     }
 
-    Ok(())
-}
-
-/// Elimina cualquier `<app>.old.exe` sobrante en el arranque.
-pub fn cleanup_old_executable(current_exe: &Path) {
-    let old_path = old_exe_path(current_exe);
-    if old_path.exists() {
-        let _ = fs::remove_file(&old_path);
-    }
-}
-
-pub fn new_exe_path(current_exe: &Path) -> PathBuf {
-    let stem = current_exe
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("helicon");
-    let ext = current_exe
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("exe");
-    current_exe.with_file_name(format!("{stem}.new.{ext}"))
-}
-
-pub fn old_exe_path(current_exe: &Path) -> PathBuf {
-    let stem = current_exe
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("helicon");
-    let ext = current_exe
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("exe");
-    current_exe.with_file_name(format!("{stem}.old.{ext}"))
-}
-
-/// Reemplazo en caliente con rollback inmediato si falla el segundo `rename`.
-pub fn swap_executable_atomic(current_exe: &Path, new_exe: &Path) -> Result<(), String> {
-    let old_exe = old_exe_path(current_exe);
-    if old_exe.exists() {
-        let _ = fs::remove_file(&old_exe);
-    }
-    fs::rename(current_exe, &old_exe)
-        .map_err(|e| format!("No se pudo renombrar el ejecutable actual: {e}"))?;
-    if let Err(e) = fs::rename(new_exe, current_exe) {
-        // Rollback inmediato para dejar la app funcional.
-        let _ = fs::rename(&old_exe, current_exe);
+    let src_db = data_dir.join("media.db");
+    if !src_db.exists() {
         return Err(format!(
-            "No se pudo mover la nueva versión en su sitio (rollback realizado): {e}"
+            "No se encontró la base de datos en {}. Actualización cancelada para proteger tus datos.",
+            src_db.display()
         ));
     }
-    Ok(())
-}
 
-/// Actualiza `DisplayVersion` en HKCU si existe la clave de desinstalación de Windows.
-#[cfg(windows)]
-pub fn update_windows_uninstall_version(new_version: &str) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    fs::create_dir_all(backups_dir).map_err(|e| {
+        format!(
+            "No se pudo crear la carpeta de copias {}: {e}",
+            backups_dir.display()
+        )
+    })?;
 
-    let exists = Command::new("reg.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["query", UNINSTALL_REG_KEY])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let now = Utc::now();
+    let stamp = now.format("%Y%m%d-%H%M%S");
+    let clean_ver = current_version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_");
+    let backup_dir = backups_dir.join(format!("pre-update-v{clean_ver}-{stamp}"));
+    fs::create_dir_all(&backup_dir).map_err(|e| {
+        format!(
+            "No se pudo crear la carpeta de la copia {}: {e}",
+            backup_dir.display()
+        )
+    })?;
 
-    if exists {
-        let _ = Command::new("reg.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "add",
-                UNINSTALL_REG_KEY,
-                "/v",
-                "DisplayVersion",
-                "/t",
-                "REG_SZ",
-                "/d",
-                new_version.trim_start_matches(['v', 'V']),
-                "/f",
-            ])
-            .output();
+    let result = (|| -> Result<PreUpdateBackupInfo, String> {
+        let db_file = backup_dir.join("media.db");
+        sqlite_online_backup(&src_db, &db_file)?;
+
+        let covers_copied =
+            copy_dir_recursive(&data_dir.join("covers"), &backup_dir.join("covers"))?;
+
+        let bootstrap_copied = if let Some(bs) = bootstrap_path {
+            if bs.exists() {
+                fs::copy(bs, backup_dir.join("bootstrap.toml"))
+                    .map_err(|e| format!("No se pudo copiar bootstrap.toml: {e}"))?;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let info = PreUpdateBackupInfo {
+            previous_version: current_version.trim_start_matches(['v', 'V']).to_string(),
+            target_version: target_version.map(|v| v.trim_start_matches(['v', 'V']).to_string()),
+            created_at: now.to_rfc3339(),
+            backup_dir: backup_dir.clone(),
+            db_file,
+            covers_copied,
+            bootstrap_copied,
+        };
+
+        let json = serde_json::to_string_pretty(&info)
+            .map_err(|e| format!("No se pudo serializar los metadatos de copia: {e}"))?;
+        fs::write(backup_dir.join("metadata.json"), &json)
+            .map_err(|e| format!("No se pudo guardar metadata.json de la copia: {e}"))?;
+
+        let manifest_tmp = backups_dir.join(format!("{PRE_UPDATE_MANIFEST_FILENAME}.tmp"));
+        let manifest = backups_dir.join(PRE_UPDATE_MANIFEST_FILENAME);
+        fs::write(&manifest_tmp, &json)
+            .map_err(|e| format!("No se pudo escribir el registro de copia: {e}"))?;
+        fs::rename(&manifest_tmp, &manifest)
+            .map_err(|e| format!("No se pudo finalizar el registro de copia: {e}"))?;
+
+        Ok(info)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&backup_dir);
     }
+
+    result
 }
 
-#[cfg(not(windows))]
-pub fn update_windows_uninstall_version(_new_version: &str) {}
+/// Lee la información de la última copia previa a una actualización, si existe y su BD está presente.
+pub fn latest_pre_update_backup(backups_dir: &Path) -> Option<PreUpdateBackupInfo> {
+    let manifest = backups_dir.join(PRE_UPDATE_MANIFEST_FILENAME);
+    let raw = fs::read_to_string(manifest).ok()?;
+    let info: PreUpdateBackupInfo = serde_json::from_str(&raw).ok()?;
+    if !info.db_file.exists() {
+        return None;
+    }
+    Some(info)
+}
 
-/// Espera a que termine `--wait-pid <PID>` (máximo 20 s) antes de adquirir el lock de instancia única.
-pub fn wait_for_pid_exit(pid: u32) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        if !is_pid_alive(pid) {
-            break;
+/// Restaura la última copia previa a una actualización (BD sin replay de WAL, portadas y bootstrap.toml).
+/// Guarda antes una copia de seguridad de la BD actual como `before-rollback-<timestamp>.db`.
+pub fn restore_pre_update_backup(
+    data_dir: &Path,
+    backups_dir: &Path,
+    bootstrap_path: Option<&Path>,
+) -> Result<PreUpdateBackupInfo, String> {
+    let info = latest_pre_update_backup(backups_dir)
+        .ok_or_else(|| "No se encontró ninguna copia previa a una actualización.".to_string())?;
+
+    check_sqlite_integrity(&info.db_file)?;
+    fs::create_dir_all(data_dir).map_err(|e| {
+        format!(
+            "No se pudo asegurar la carpeta de datos {}: {e}",
+            data_dir.display()
+        )
+    })?;
+
+    let target_db = data_dir.join("media.db");
+    if target_db.exists() {
+        let safety_stamp = Utc::now().format("%Y%m%d-%H%M%S");
+        let safety_path = backups_dir.join(format!("before-rollback-{safety_stamp}.db"));
+        let _ = sqlite_online_backup(&target_db, &safety_path);
+    }
+
+    // Evita la trampa WAL: eliminar -wal y -shm antes de sustituir media.db.
+    for suffix in ["-wal", "-shm"] {
+        let p = data_dir.join(format!("media.db{suffix}"));
+        if p.exists() {
+            fs::remove_file(&p).map_err(|e| format!("No se pudo eliminar {}: {e}", p.display()))?;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
     }
-}
 
-#[cfg(windows)]
-fn is_pid_alive(pid: u32) -> bool {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    fs::copy(&info.db_file, &target_db)
+        .map_err(|e| format!("No se pudo restaurar media.db: {e}"))?;
+    check_sqlite_integrity(&target_db)?;
 
-    let out = Command::new("tasklist.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output();
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
-        Err(_) => false,
+    let backup_covers = info.backup_dir.join("covers");
+    if backup_covers.exists() {
+        let _ = copy_dir_recursive(&backup_covers, &data_dir.join("covers"))?;
     }
-}
 
-#[cfg(not(windows))]
-fn is_pid_alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
-}
-
-/// Extrae el valor de `--wait-pid <PID>` si está presente en los argumentos.
-pub fn parse_wait_pid_arg(args: &[String]) -> Option<u32> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--wait-pid" {
-            return iter.next().and_then(|s| s.parse::<u32>().ok());
-        }
-        if let Some(rest) = arg.strip_prefix("--wait-pid=") {
-            return rest.parse::<u32>().ok();
+    if let Some(bs) = bootstrap_path {
+        let backup_bs = info.backup_dir.join("bootstrap.toml");
+        if backup_bs.exists() {
+            if let Some(parent) = bs.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("No se pudo crear carpeta de configuración: {e}"))?;
+            }
+            fs::copy(&backup_bs, bs)
+                .map_err(|e| format!("No se pudo restaurar bootstrap.toml: {e}"))?;
         }
     }
-    None
-}
 
-/// Descarga, verifica SHA-256, hace swap atómico, actualiza registro en Windows y relanza con `--wait-pid`.
-pub async fn perform_self_update(info: &UpdateInfo) -> Result<(), String> {
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("No se pudo determinar la ruta del ejecutable: {e}"))?;
-
-    if let Some(reason) = self_update_blocked_reason(&current_exe) {
-        return Err(reason);
-    }
-
-    let new_exe = new_exe_path(&current_exe);
-    download_and_verify_release(info, &new_exe).await?;
-
-    if let Err(e) = swap_executable_atomic(&current_exe, &new_exe) {
-        let _ = fs::remove_file(&new_exe);
-        return Err(e);
-    }
-
-    update_windows_uninstall_version(&info.latest_version);
-
-    let pid = std::process::id();
-    std::process::Command::new(&current_exe)
-        .args(["--wait-pid", &pid.to_string()])
-        .spawn()
-        .map_err(|e| format!("Actualizado, pero no se pudo relanzar la aplicación: {e}"))?;
-
-    Ok(())
+    Ok(info)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn semver_parsing_and_prerelease_comparison() {
@@ -760,47 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn sha256sums_parser_and_verification() {
-        let content = "\
-# comment line
-a3f1e2d3c4b5a6978877665544332211ffeeddccbbaa99887766554433221100  Helicon-2.1.0-windows-x64.exe\r
-DEADBEEF00000000000000000000000000000000000000000000000000000000 *Helicon-2.1.0-windows-x64-portable.zip
-short_hash  broken.exe
-";
-        let map = parse_sha256sums(content);
-        assert_eq!(map.len(), 2);
-        assert_eq!(
-            map.get("Helicon-2.1.0-windows-x64.exe").map(String::as_str),
-            Some("a3f1e2d3c4b5a6978877665544332211ffeeddccbbaa99887766554433221100")
-        );
-        assert_eq!(
-            map.get("Helicon-2.1.0-windows-x64-portable.zip")
-                .map(String::as_str),
-            Some("deadbeef00000000000000000000000000000000000000000000000000000000")
-        );
-
-        let tmp = tempfile::tempdir().unwrap();
-        let f = tmp.path().join("sample.bin");
-        fs::write(&f, b"helicon-test").unwrap();
-        let real = sha256_file_hex(&f).unwrap();
-        assert!(verify_file_sha256(&f, &real).is_ok());
-        assert!(verify_file_sha256(&f, &real.to_uppercase()).is_ok());
-        assert!(verify_file_sha256(&f, &"0".repeat(64)).is_err());
-    }
-
-    #[test]
-    fn allowed_urls_and_dev_guard() {
-        assert!(is_allowed_download_url(
-            "https://github.com/PabloRS98/Helicon/releases/download/v2.1.0/Helicon-2.1.0-windows-x64.exe"
-        ));
-        assert!(!is_allowed_download_url("https://evil.example.com/a.exe"));
-        assert!(!is_allowed_download_url(
-            "http://github.com/PabloRS98/Helicon/releases/download/v2.1.0/a.exe"
-        ));
-        assert!(!is_allowed_download_url(
-            "https://github.com/PabloRS98/Helicon/releases/download/../other/a.exe"
-        ));
-
+    fn dev_and_managed_install_guards() {
         assert!(is_dev_binary_path(Path::new(
             r"C:\src\Helicon\target\debug\mc-desktop.exe"
         )));
@@ -808,119 +482,125 @@ short_hash  broken.exe
             "/home/user/Helicon/target/release/mc-desktop"
         )));
         assert!(!is_dev_binary_path(Path::new(
-            r"C:\Users\User\AppData\Local\Programs\Helicon\Helicon.exe"
+            r"C:\Users\User\AppData\Local\Programs\Helicon\mc-desktop.exe"
         )));
-
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\PabloRS98.Helicon\Helicon.exe"
+                r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\PabloRS98.Helicon\mc-desktop.exe"
             )),
             Some("Winget")
         );
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Users\User\scoop\apps\helicon\current\Helicon.exe"
+                r"C:\Users\User\scoop\apps\helicon\current\mc-desktop.exe"
             )),
             Some("Scoop")
         );
         assert_eq!(
-            detect_managed_install(Path::new("/opt/homebrew/Cellar/helicon/2.0.1/bin/helicon")),
+            detect_managed_install(Path::new("/opt/homebrew/Cellar/helicon/2.0.2/bin/helicon")),
             Some("Homebrew")
         );
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Program Files\WindowsApps\PabloRS98.Helicon\Helicon.exe"
+                r"C:\Program Files\WindowsApps\PabloRS98.Helicon\mc-desktop.exe"
             )),
             Some("Microsoft Store")
         );
         assert_eq!(
             detect_managed_install(Path::new(
-                r"C:\Users\User\AppData\Local\Programs\Helicon\Helicon.exe"
+                r"C:\Users\User\AppData\Local\Helicon\mc-desktop.exe"
             )),
             None
         );
     }
 
     #[test]
-    fn parse_release_json_detects_update_and_checksums() {
-        let payload = json!({
-            "tag_name": "v2.0.1",
-            "html_url": "https://github.com/PabloRS98/Helicon/releases/tag/v2.0.1",
-            "body": "Mejoras",
-            "assets": [
-                {
-                    "name": "Helicon_2.0.1_windows_x64.exe",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_windows_x64.exe"
-                },
-                {
-                    "name": "Helicon_2.0.1_windows_x64.msi",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_windows_x64.msi"
-                },
-                {
-                    "name": "Helicon_2.0.1_linux_amd64.AppImage",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_linux_amd64.AppImage"
-                },
-                {
-                    "name": "Helicon_2.0.1_macos_aarch64.dmg",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/Helicon_2.0.1_macos_aarch64.dmg"
-                },
-                {
-                    "name": "SHA256SUMS.txt",
-                    "browser_download_url": "https://github.com/PabloRS98/Helicon/releases/download/v2.0.1/SHA256SUMS.txt"
-                }
-            ]
-        });
-
-        let win = parse_release_json("2.0.0", &payload, "windows").unwrap();
-        assert!(win.has_update);
-        assert_eq!(
-            win.asset_name.as_deref(),
-            Some("Helicon_2.0.1_windows_x64.exe")
-        );
-        assert!(win.checksums_url.is_some());
-
-        let linux = parse_release_json("2.0.0", &payload, "linux").unwrap();
-        assert_eq!(
-            linux.asset_name.as_deref(),
-            Some("Helicon_2.0.1_linux_amd64.AppImage")
-        );
-
-        let mac = parse_release_json("2.0.0", &payload, "macos").unwrap();
-        assert_eq!(
-            mac.asset_name.as_deref(),
-            Some("Helicon_2.0.1_macos_aarch64.dmg")
-        );
-
-        let same = parse_release_json("2.0.1", &payload, "windows").unwrap();
-        assert!(!same.has_update);
-    }
-
-    #[test]
-    fn parse_wait_pid_variants() {
-        assert_eq!(
-            parse_wait_pid_arg(&["app.exe".into(), "--wait-pid".into(), "4321".into()]),
-            Some(4321)
-        );
-        assert_eq!(
-            parse_wait_pid_arg(&["app.exe".into(), "--wait-pid=99".into()]),
-            Some(99)
-        );
-        assert_eq!(parse_wait_pid_arg(&["app.exe".into()]), None);
-    }
-
-    #[test]
-    fn atomic_swap_replaces_and_cleans_old() {
+    fn pre_update_backup_and_rollback_preserve_data_and_reject_program_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let cur = tmp.path().join("Helicon.exe");
-        let new_f = new_exe_path(&cur);
-        fs::write(&cur, b"old-bin").unwrap();
-        fs::write(&new_f, b"new-bin").unwrap();
+        let prog_dir = tmp.path().join("program");
+        let data_dir = tmp.path().join("data");
+        let backups_dir = data_dir.join("backups");
+        let bs_path = tmp.path().join("config").join("bootstrap.toml");
 
-        swap_executable_atomic(&cur, &new_f).unwrap();
-        assert_eq!(fs::read(&cur).unwrap(), b"new-bin");
-        assert!(old_exe_path(&cur).exists());
+        fs::create_dir_all(&prog_dir).unwrap();
+        fs::create_dir_all(data_dir.join("covers")).unwrap();
+        fs::create_dir_all(bs_path.parent().unwrap()).unwrap();
 
-        cleanup_old_executable(&cur);
-        assert!(!old_exe_path(&cur).exists());
+        // Rechaza guardar copias dentro de la carpeta del programa.
+        let inside_err = create_pre_update_backup(
+            &data_dir,
+            &prog_dir.join("backups"),
+            Some(&bs_path),
+            "2.0.2",
+            Some("2.0.3"),
+            Some(&prog_dir),
+        );
+        assert!(inside_err.is_err());
+
+        // Crea BD en modo WAL + portada + bootstrap.toml de prueba.
+        let db_path = data_dir.join("media.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+             INSERT INTO items (title) VALUES ('Obra original');",
+        )
+        .unwrap();
+        fs::write(data_dir.join("covers").join("a.webp"), b"cover-v1").unwrap();
+        fs::write(&bs_path, b"minimize_to_tray = true\n").unwrap();
+
+        let info = create_pre_update_backup(
+            &data_dir,
+            &backups_dir,
+            Some(&bs_path),
+            "2.0.2",
+            Some("2.0.3"),
+            Some(&prog_dir),
+        )
+        .expect("backup must succeed");
+
+        assert_eq!(info.previous_version, "2.0.2");
+        assert_eq!(info.target_version.as_deref(), Some("2.0.3"));
+        assert_eq!(info.covers_copied, 1);
+        assert!(info.bootstrap_copied);
+        assert!(latest_pre_update_backup(&backups_dir).is_some());
+
+        // Simula cambios tras actualizar (nueva fila en WAL + bootstrap modificado).
+        conn.execute("INSERT INTO items (title) VALUES ('Obra tras update')", [])
+            .unwrap();
+        drop(conn);
+        fs::write(&bs_path, b"minimize_to_tray = false\n").unwrap();
+
+        // Restaura la copia previa y verifica que vuelve exactamente a los datos originales.
+        let restored = restore_pre_update_backup(&data_dir, &backups_dir, Some(&bs_path))
+            .expect("restore must succeed");
+        assert_eq!(restored.previous_version, "2.0.2");
+
+        let conn_after = Connection::open(&db_path).unwrap();
+        let titles: Vec<String> = conn_after
+            .prepare("SELECT title FROM items ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(titles, vec!["Obra original"]);
+        assert_eq!(
+            fs::read_to_string(&bs_path).unwrap(),
+            "minimize_to_tray = true\n"
+        );
+    }
+
+    #[test]
+    fn pre_update_backup_fails_closed_when_db_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("empty_data");
+        let backups_dir = tmp.path().join("backups");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let err =
+            create_pre_update_backup(&data_dir, &backups_dir, None, "2.0.2", Some("2.0.3"), None);
+        assert!(err.is_err());
+        assert!(latest_pre_update_backup(&backups_dir).is_none());
     }
 }

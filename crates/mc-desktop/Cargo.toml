@@ -1,6 +1,6 @@
 [package]
 name = "mc-desktop"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "Helicon v2.0 desktop shell (Tauri v2 + headless-testable core)"
 
@@ -12,6 +12,8 @@ gui = [
     "dep:tauri-plugin-notification",
     "dep:tauri-plugin-autostart",
     "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-process",
 ]
 
 [dependencies]
@@ -32,6 +34,8 @@ tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-process = { version = "2", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true }

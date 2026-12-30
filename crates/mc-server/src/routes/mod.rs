@@ -159,6 +159,10 @@ pub fn router() -> Router<AppState> {
             post(accounts::ajustes_actualizaciones_instalar),
         )
         .route(
+            "/ajustes/actualizaciones/restaurar",
+            post(accounts::ajustes_actualizaciones_restaurar),
+        )
+        .route(
             "/ajustes/regenerar-token",
             post(accounts::ajustes_regen_token),
         )

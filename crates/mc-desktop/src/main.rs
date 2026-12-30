@@ -5,7 +5,7 @@
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use mc_core::config::BootstrapConfig;
-    use mc_desktop::{launcher, updater, APP_NAME, APP_VERSION};
+    use mc_desktop::{launcher, APP_NAME, APP_VERSION};
     use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
     tracing_subscriber::registry()
@@ -17,22 +17,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
-    if let Some(pid) = updater::parse_wait_pid_arg(&args) {
-        updater::wait_for_pid_exit(pid);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        updater::cleanup_old_executable(&exe);
-    }
     let bootstrap = BootstrapConfig::load();
 
     if args.iter().any(|a| a == "--print-config") {
         println!("{}", serde_json::to_string_pretty(&bootstrap)?);
-        return Ok(());
-    }
-
-    if args.iter().any(|a| a == "--check-update") {
-        let info = updater::check_for_updates(APP_VERSION).await?;
-        println!("{}", serde_json::to_string_pretty(&info)?);
         return Ok(());
     }
 
@@ -61,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(feature = "gui")]
 fn main() {
     use mc_core::config::BootstrapConfig;
-    use mc_desktop::{game_tracker, launcher, tray, updater, APP_NAME, APP_VERSION};
+    use mc_desktop::{game_tracker, launcher, tray, updater, APP_NAME};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
@@ -69,7 +57,7 @@ fn main() {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri::{Manager, WindowEvent};
     use tauri_plugin_autostart::ManagerExt as AutostartExt;
-    use tauri_plugin_dialog::DialogExt;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     use tauri_plugin_notification::NotificationExt;
 
     tracing_subscriber::fmt()
@@ -79,24 +67,21 @@ fn main() {
         )
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
-    if let Some(pid) = updater::parse_wait_pid_arg(&args) {
-        updater::wait_for_pid_exit(pid);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        updater::cleanup_old_executable(&exe);
-    }
-
     let bootstrap = BootstrapConfig::load();
+    let bootstrap_state = Arc::new(RwLock::new(bootstrap.clone()));
+    let updater_bridge = Arc::new(updater::TauriUpdaterBridge::new(bootstrap_state.clone()));
+
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let target = rt
-        .block_on(launcher::start_from_bootstrap(&bootstrap))
+        .block_on(launcher::start_from_bootstrap_with_bridge(
+            &bootstrap,
+            Some(updater_bridge.clone()),
+        ))
         .expect("Failed to start Helicon backend");
 
     let base_url = target.url().to_string();
     let minimize_flag = Arc::new(AtomicBool::new(bootstrap.minimize_to_tray));
     let tracker_flag = Arc::new(AtomicBool::new(bootstrap.game_tracker_enabled));
-    let bootstrap_state = Arc::new(RwLock::new(bootstrap.clone()));
 
     if let launcher::LaunchTarget::LocalServer { db, .. } = &target {
         let _guard = rt.enter();
@@ -111,8 +96,11 @@ fn main() {
     let minimize_for_close = minimize_flag.clone();
     let bootstrap_for_tray = bootstrap_state.clone();
     let minimize_for_tray = minimize_flag.clone();
+    let bridge_for_setup = updater_bridge.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
@@ -120,6 +108,8 @@ fn main() {
             None,
         ))
         .setup(move |app| {
+            bridge_for_setup.attach_handle(app.handle().clone());
+
             // Navegar la ventana principal a la URL real (puerto efímero o remoto).
             if let Some(win) = app.get_webview_window("main") {
                 if let Ok(parsed) = base_url_for_setup.parse() {
@@ -150,6 +140,20 @@ fn main() {
                 true,
                 None::<&str>,
             )?;
+            let check_upd_i = MenuItem::with_id(
+                app,
+                "check_updates",
+                "Buscar actualizaciones",
+                true,
+                None::<&str>,
+            )?;
+            let restore_bk_i = MenuItem::with_id(
+                app,
+                "restore_pre_update_backup",
+                "Restaurar copia previa",
+                true,
+                None::<&str>,
+            )?;
             let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(bootstrap.autostart);
             let autostart_i = CheckMenuItem::with_id(
                 app,
@@ -170,6 +174,7 @@ fn main() {
             let quit_i = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
 
             let menu = Menu::with_items(
                 app,
@@ -179,9 +184,12 @@ fn main() {
                     &plus_i,
                     &sep1,
                     &data_i,
+                    &check_upd_i,
+                    &restore_bk_i,
+                    &sep2,
                     &autostart_i,
                     &min_i,
-                    &sep2,
+                    &sep3,
                     &quit_i,
                 ],
             )?;
@@ -244,6 +252,60 @@ fn main() {
                                 }
                             });
                         }
+                        tray::TrayAction::CheckUpdates => {
+                            let handle = app.clone();
+                            let bs = bs_for_menu
+                                .read()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            tauri::async_runtime::spawn(async move {
+                                match updater::check_signed_update(&handle).await {
+                                    Ok(info) if info.has_update => {
+                                        if let Err(e) =
+                                            updater::prompt_backup_and_install(&handle, &bs).await
+                                        {
+                                            tracing::error!(error = %e, "Error actualizando Helicon");
+                                        }
+                                    }
+                                    Ok(info) => {
+                                        let h = handle.clone();
+                                        let msg = format!(
+                                            "Helicon ya está actualizado (v{}).",
+                                            info.current_version
+                                        );
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            h.dialog()
+                                                .message(msg)
+                                                .title("Actualizaciones")
+                                                .kind(MessageDialogKind::Info)
+                                                .blocking_show();
+                                        })
+                                        .await;
+                                    }
+                                    Err(e) => {
+                                        let h = handle.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            h.dialog()
+                                                .message(e)
+                                                .title("Error buscando actualizaciones")
+                                                .kind(MessageDialogKind::Error)
+                                                .blocking_show();
+                                        })
+                                        .await;
+                                    }
+                                }
+                            });
+                        }
+                        tray::TrayAction::RestorePreUpdateBackup => {
+                            let handle = app.clone();
+                            let bs = bs_for_menu
+                                .read()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            std::thread::spawn(move || {
+                                updater::prompt_and_restore_backup(&handle, &bs);
+                            });
+                        }
                         tray::TrayAction::ToggleAutostart => {
                             let next = !app.autolaunch().is_enabled().unwrap_or(false);
                             if next {
@@ -275,11 +337,11 @@ fn main() {
             }
             tray_builder.build(app)?;
 
-            // Comprobación silenciosa de actualizaciones en segundo plano (si está activada).
+            // Comprobación silenciosa de actualizaciones firmadas al iniciar (nunca instala sin preguntar).
             if bootstrap.auto_check_updates {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Ok(info) = updater::check_for_updates(APP_VERSION).await {
+                    if let Ok(info) = updater::check_signed_update(&app_handle).await {
                         if info.has_update {
                             let _ = app_handle
                                 .notification()

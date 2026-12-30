@@ -29,6 +29,20 @@ pub struct CoverJobState {
     pub finished: bool,
 }
 
+pub type UpdateFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>;
+
+/// Puente inyectado por `mc-desktop` (Tauri v2) para usar el único actualizador oficial firmado.
+/// En Docker/headless es `None` (no existe un segundo actualizador).
+pub trait DesktopUpdaterBridge: Send + Sync {
+    fn check_for_updates(
+        &self,
+    ) -> UpdateFuture<std::result::Result<mc_core::updater::UpdateInfo, String>>;
+    fn prompt_and_install(
+        &self,
+        target_version: String,
+    ) -> UpdateFuture<std::result::Result<bool, String>>;
+}
+
 #[derive(Debug, Clone, Default)]
 pub enum UpdateStatus {
     #[default]
@@ -36,6 +50,7 @@ pub enum UpdateStatus {
     Checking,
     UpToDate(String),
     Available(mc_core::updater::UpdateInfo),
+    BackingUp(String),
     Downloading(String),
     Restarting(String),
     Error(String),
@@ -54,6 +69,7 @@ pub struct AppState {
     pub jobs: JobStatusRegistry,
     pub cover_job: Arc<RwLock<CoverJobState>>,
     pub update_state: Arc<RwLock<UpdateStatus>>,
+    pub updater_bridge: Option<Arc<dyn DesktopUpdaterBridge>>,
 }
 
 impl AppState {
@@ -109,6 +125,7 @@ pub fn build_state(mut config: AppSettings, bootstrap: BootstrapConfig) -> Resul
         jobs: JobStatusRegistry::default(),
         cover_job: Arc::new(RwLock::new(CoverJobState::default())),
         update_state: Arc::new(RwLock::new(UpdateStatus::Idle)),
+        updater_bridge: None,
     })
 }
 

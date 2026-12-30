@@ -4,6 +4,8 @@ pub enum TrayAction {
     QuickSearch,
     PlusOneEpisode,
     ChangeDataDir,
+    CheckUpdates,
+    RestorePreUpdateBackup,
     ToggleAutostart,
     ToggleMinimizeToTray,
     Quit,
@@ -41,6 +43,18 @@ pub fn default_menu_items() -> Vec<TrayMenuItem> {
             id: "change_data_dir",
             label: "Cambiar carpeta de datos",
             action: TrayAction::ChangeDataDir,
+            checkable: false,
+        },
+        TrayMenuItem {
+            id: "check_updates",
+            label: "Buscar actualizaciones",
+            action: TrayAction::CheckUpdates,
+            checkable: false,
+        },
+        TrayMenuItem {
+            id: "restore_pre_update_backup",
+            label: "Restaurar copia previa",
+            action: TrayAction::RestorePreUpdateBackup,
             checkable: false,
         },
         TrayMenuItem {
@@ -87,7 +101,7 @@ mod tests {
     #[test]
     fn tray_menu_contains_expected_actions() {
         let items = default_menu_items();
-        assert_eq!(items.len(), 7);
+        assert_eq!(items.len(), 9);
         for item in &items {
             assert_eq!(action_from_id(item.id), Some(item.action));
         }
